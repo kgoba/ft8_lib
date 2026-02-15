@@ -149,6 +149,21 @@ void ftx_message_decode_free(const ftx_message_t* msg, char* text);
 void ftx_message_decode_telemetry_hex(const ftx_message_t* msg, char* telemetry_hex);
 void ftx_message_decode_telemetry(const ftx_message_t* msg, uint8_t* telemetry);
 
+/// Compute the 22-bit callsign hash for a given callsign string.
+/// @param[in] callsign Callsign (up to 11 characters)
+/// @return 22-bit hash value, or 0 on error
+uint32_t ftx_callsign_hash22(const char* callsign);
+
+/// Compute the 12-bit callsign hash for a given callsign string.
+/// @param[in] callsign Callsign (up to 11 characters)
+/// @return 12-bit hash value, or 0 on error
+uint16_t ftx_callsign_hash12(const char* callsign);
+
+/// Compute the 10-bit callsign hash for a given callsign string.
+/// @param[in] callsign Callsign (up to 11 characters)
+/// @return 10-bit hash value, or 0 on error
+uint16_t ftx_callsign_hash10(const char* callsign);
+
 #ifdef FTX_DEBUG_PRINT
 void ftx_message_print(ftx_message_t* msg);
 #endif

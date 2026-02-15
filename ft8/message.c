@@ -716,6 +716,30 @@ static bool lookup_callsign(const ftx_callsign_hash_interface_t* hash_if, ftx_ca
     return found;
 }
 
+uint32_t ftx_callsign_hash22(const char* callsign)
+{
+    uint32_t n22;
+    if (!save_callsign(NULL, callsign, &n22, NULL, NULL))
+        return 0;
+    return n22;
+}
+
+uint16_t ftx_callsign_hash12(const char* callsign)
+{
+    uint16_t n12;
+    if (!save_callsign(NULL, callsign, NULL, &n12, NULL))
+        return 0;
+    return n12;
+}
+
+uint16_t ftx_callsign_hash10(const char* callsign)
+{
+    uint16_t n10;
+    if (!save_callsign(NULL, callsign, NULL, NULL, &n10))
+        return 0;
+    return n10;
+}
+
 int32_t pack_basecall(const char* callsign, int length)
 {
     if (length > 2)
