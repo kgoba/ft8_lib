@@ -346,7 +346,7 @@ Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_DecoderFt8Analysis(JNIEnv* e
             if (field_types[2] == FTX_FIELD_GRID)
             {
                 set_string_field(env, ft8Message, fid_maidenGrid, extra);
-                set_string_field(env, ft8Message, fid_extraInfo, nullptr);
+                set_string_field(env, ft8Message, fid_extraInfo, extra);
                 env->SetIntField(ft8Message, fid_report, 0);
                 env->SetIntField(ft8Message, fid_r_flag, 0);
             }
@@ -357,7 +357,7 @@ Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_DecoderFt8Analysis(JNIEnv* e
                 env->SetIntField(ft8Message, fid_report, report);
                 env->SetIntField(ft8Message, fid_r_flag, r_flag);
                 set_string_field(env, ft8Message, fid_maidenGrid, nullptr);
-                set_string_field(env, ft8Message, fid_extraInfo, nullptr);
+                set_string_field(env, ft8Message, fid_extraInfo, extra);
             }
             else if (field_types[2] == FTX_FIELD_TOKEN)
             {
