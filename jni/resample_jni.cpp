@@ -9,7 +9,9 @@
 // Core resampling: linear interpolation
 // ============================================================================
 
-/// Resample audio using linear interpolation.
+/// Resample audio with anti-aliasing.
+/// When downsampling, applies a box-average low-pass filter to prevent aliasing.
+/// When upsampling (or same rate), uses linear interpolation.
 /// @param[in] input  Input samples
 /// @param[in] input_len Number of input samples (after channel extraction)
 /// @param[in] input_rate Input sample rate
@@ -46,23 +48,50 @@ static float* resample_linear(const float* input, int input_len, int input_rate,
         return nullptr;
     }
 
-    for (int i = 0; i < *output_len; ++i)
+    if (output_rate < input_rate)
     {
-        double src_pos = i / ratio;
-        int idx = (int)src_pos;
-        float frac = (float)(src_pos - idx);
+        // Downsampling — average over a window to anti-alias before decimation.
+        // Window width in input samples corresponds to one output sample period.
+        double window = 1.0 / ratio;
+        double half_w = window / 2.0;
+        for (int i = 0; i < *output_len; ++i)
+        {
+            double center = i / ratio;
+            int lo = (int)(center - half_w);
+            int hi = (int)(center + half_w);
+            if (lo < 0)
+                lo = 0;
+            if (hi >= input_len)
+                hi = input_len - 1;
+            float sum = 0;
+            for (int j = lo; j <= hi; ++j)
+            {
+                sum += input[j];
+            }
+            output[i] = sum / (hi - lo + 1);
+        }
+    }
+    else
+    {
+        // Upsampling or same rate — linear interpolation
+        for (int i = 0; i < *output_len; ++i)
+        {
+            double src_pos = i / ratio;
+            int idx = (int)src_pos;
+            float frac = (float)(src_pos - idx);
 
-        if (idx + 1 < input_len)
-        {
-            output[i] = input[idx] * (1.0f - frac) + input[idx + 1] * frac;
-        }
-        else if (idx < input_len)
-        {
-            output[i] = input[idx];
-        }
-        else
-        {
-            output[i] = 0.0f;
+            if (idx + 1 < input_len)
+            {
+                output[i] = input[idx] * (1.0f - frac) + input[idx + 1] * frac;
+            }
+            else if (idx < input_len)
+            {
+                output[i] = input[idx];
+            }
+            else
+            {
+                output[i] = 0.0f;
+            }
         }
     }
 

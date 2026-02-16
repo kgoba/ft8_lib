@@ -407,7 +407,7 @@ Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_DecoderFt8FindSync(JNIEnv* e
     if (dec == nullptr)
         return 0;
 
-    dec->num_candidates = ftx_find_candidates(&dec->monitor.wf, DECODER_MAX_CANDIDATES, dec->candidates, 0);
+    dec->num_candidates = ftx_find_candidates(&dec->monitor.wf, DECODER_MAX_CANDIDATES, dec->candidates, 10);
     return (jint)dec->num_candidates;
 }
 
@@ -439,7 +439,7 @@ Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_DecoderFt8Analysis(JNIEnv* e
     float symbol_period = (dec->monitor_config.protocol == FTX_PROTOCOL_FT4)
                               ? FT4_SYMBOL_PERIOD
                               : FT8_SYMBOL_PERIOD;
-    float freq_hz = (cand->freq_offset + (float)cand->freq_sub / dec->monitor.wf.freq_osr) / symbol_period;
+    float freq_hz = (dec->monitor.min_bin + cand->freq_offset + (float)cand->freq_sub / dec->monitor.wf.freq_osr) / symbol_period;
     float time_sec = (cand->time_offset + (float)cand->time_sub / dec->monitor.wf.time_osr) * symbol_period;
 
     bool ok = ftx_decode_candidate(&dec->monitor.wf, cand, dec->max_ldpc_iterations, &message, &status);
@@ -737,8 +737,8 @@ Java_com_bg7yoz_ft8cn_ft8listener_ReBuildSignal_doSubtractSignal(JNIEnv* env, jc
         return;
     }
 
-    // Compute the starting frequency bin and time offset in the waterfall
-    int freq_bin = (int)(frequency * symbol_period + 0.5f);
+    // Convert absolute frequency back to waterfall bin index (relative to min_bin)
+    int freq_bin = (int)(frequency * symbol_period + 0.5f) - dec->monitor.min_bin;
     int time_offset = (int)(time_sec / symbol_period + 0.5f);
 
     int max_block_size = wf->max_blocks * wf->block_stride;

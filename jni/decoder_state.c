@@ -98,7 +98,7 @@ decoder_t* decoder_init(long utc_time, int sample_rate, int num_samples, bool is
         return NULL;
 
     dec->utc_time = utc_time;
-    dec->max_ldpc_iterations = 12; // Fast mode default
+    dec->max_ldpc_iterations = 20; // Fast mode default
     dec->num_candidates = 0;
     dec->num_decoded = 0;
 

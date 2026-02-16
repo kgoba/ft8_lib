@@ -152,8 +152,9 @@ void bp_decode(float codeword[], int max_iters, uint8_t plain[], int* ok)
 
         if (plain_sum == 0)
         {
-            // message converged to all-zeros, which is prohibited
-            break;
+            // All-zeros satisfies all parity checks but is not a valid FT8 message.
+            // Don't break — continue iterating so the decoder can recover.
+            continue;
         }
 
         // Check to see if we have a codeword (check before we do any iter)
