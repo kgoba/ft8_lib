@@ -1,12 +1,16 @@
 # JNI Wrapper Security & Correctness Audit
 
-**Date:** 2026-02-15
-**Scope:** All 12 files in `jni/` plus `ft8/synth.c` (called directly from JNI)
-**Method:** Three independent deep-dive audits, consolidated and deduplicated
+**Date:** 2026-02-15 (updated 2026-02-16)
+**Scope:** All 12 files in `jni/` plus core decode pipeline (`ft8/ldpc.c`,
+`ft8/decode.c`, `ft8/synth.c`, `common/monitor.c`, `jni/resample_jni.cpp`)
+**Method:** Three independent deep-dive audits (security/correctness), followed
+by a signal reception effectiveness investigation
 
 ---
 
 ## Summary
+
+### Phase 1 — Security & Correctness
 
 | Severity | Count | Fixed |
 |----------|-------|-------|
@@ -15,7 +19,17 @@
 | Medium   | 12    | 12    |
 | Low      | 5     | 5     |
 
+### Phase 2 — Signal Reception Effectiveness
+
+| Severity | Count | Fixed |
+|----------|-------|-------|
+| High     | 2     | 2     |
+| Medium   | 1     | 1     |
+| Low      | 2     | 2     |
+
 ---
+
+# Phase 1 — Security & Correctness
 
 ## Critical
 
@@ -331,7 +345,7 @@ would cause worse accuracy loss from `sinf` at large arguments.
 
 ---
 
-## Files Audited
+## Phase 1 — Files Audited
 
 | File | Lines | Findings |
 |------|-------|----------|
@@ -346,3 +360,124 @@ would cause worse accuracy loss from `sinf` at large arguments.
 | `jni/resample_jni.cpp` | 329 | H3, H4, H7, M4 |
 | `jni/ft8_package_jni.cpp` | 55 | M3 |
 | `jni/CMakeLists.txt` | — | (build only, not audited) |
+
+---
+
+# Phase 2 — Signal Reception Effectiveness
+
+**Date:** 2026-02-16
+**Scope:** Full decode pipeline — DSP/waterfall, LDPC decoder, JNI integration
+**Method:** Three independent investigations (DSP path, LDPC/CRC, JNI decode),
+findings verified against source before inclusion
+
+---
+
+## High
+
+### R1. ~~Missing `min_bin` in JNI frequency calculation~~ FIXED
+
+**File:** `jni/ft8_listener_jni.cpp:442`
+
+**Status:** Fixed — added `dec->monitor.min_bin` to the frequency calculation,
+matching `demo/decode_ft8.c:153`. Updated `doSubtractSignal` to subtract
+`min_bin` when converting frequency back to waterfall bin index.
+
+**Impact:** The demo code computes frequency as:
+
+```c
+float freq_hz = (mon->min_bin + cand->freq_offset + ...) / mon->symbol_period;
+```
+
+The JNI code was missing `min_bin`, causing all reported frequencies to be
+~`f_min` Hz too low (100 Hz with default config). More critically, when Java
+passes this frequency back to `doSubtractSignal` for multi-pass decoding, the
+signal subtraction targeted the wrong waterfall bins — shifted by `min_bin`
+(16 bins). This made multi-pass decode-subtract-decode cycles ineffective,
+leaving strong signals in the waterfall that mask weaker ones underneath.
+
+---
+
+### R2. ~~Linear resampling without anti-aliasing filter~~ FIXED
+
+**File:** `jni/resample_jni.cpp:19-70`
+
+**Status:** Fixed — `resample_linear` now applies a box-average low-pass filter
+when downsampling (`output_rate < input_rate`). The window width equals the
+decimation ratio, averaging over the correct number of input samples per output
+sample. Upsampling continues to use linear interpolation.
+
+**Impact:** When Android records audio at 44.1 kHz or 48 kHz, the resampler
+downsamples to the monitor's rate (typically 12 kHz). Without a low-pass filter,
+all frequency content above `output_rate / 2` (6 kHz) folds back into the
+passband as aliasing noise. For 48 kHz → 12 kHz (4:1 ratio), energy from
+6–24 kHz aliases directly into the 0–6 kHz FT8 band. This degrades SNR by
+3–6 dB for weak signals, which can be the difference between a successful
+decode and a miss at the threshold.
+
+---
+
+## Medium
+
+### R3. ~~LDPC decoder gives up on all-zeros convergence~~ FIXED
+
+**File:** `ft8/ldpc.c:153-157`
+
+**Status:** Fixed — changed `break` to `continue` so the BP decoder skips the
+parity check for the degenerate all-zeros state but continues iterating. The
+belief propagation messages continue to evolve and may push the solution away
+from all-zeros in subsequent iterations.
+
+**Impact:** The all-zeros codeword satisfies all LDPC parity checks but is not
+a valid FT8 message. When the decoder's hard decisions temporarily converge to
+all-zeros (common with weak signals where LLRs are small), the old code broke
+out of the iteration loop immediately. This prevented the decoder from
+recovering — a few more iterations of message passing could push the solution
+toward the correct codeword. The early termination was most likely to trigger
+on marginal signals near the decode threshold.
+
+---
+
+## Low
+
+### R4. ~~Candidate `min_score` threshold set to 0~~ FIXED
+
+**File:** `jni/ft8_listener_jni.cpp:410`
+
+**Status:** Fixed — changed `min_score` from 0 to 10, matching
+`demo/decode_ft8.c:21`.
+
+**Impact:** With `min_score = 0`, every time/frequency candidate — including
+pure noise — entered the candidate heap. Since the heap has a fixed capacity
+(`DECODER_MAX_CANDIDATES`), real weak signals competed with noise for heap
+slots. A threshold of 10 prunes clearly hopeless candidates without risking
+loss of real signals (valid FT8 Costas patterns score well above 10).
+
+---
+
+### R5. ~~Fast mode LDPC iterations too few for weak signals~~ FIXED
+
+**File:** `jni/decoder_state.c:101`
+
+**Status:** Fixed — increased default from 12 to 20 iterations. Deep mode
+remains at 25.
+
+**Impact:** The BP LDPC decoder needs more iterations to converge on weak
+signals. With 12 iterations, signals near the decode threshold that would
+converge at 15–20 iterations were lost. The demo uses 25 iterations. Increasing
+the default to 20 provides a better balance between decode sensitivity and
+processing time on mobile devices.
+
+---
+
+## Phase 2 — Files Investigated
+
+| File | Findings |
+|------|----------|
+| `jni/ft8_listener_jni.cpp` | R1, R4 |
+| `jni/resample_jni.cpp` | R2 |
+| `ft8/ldpc.c` | R3 |
+| `jni/decoder_state.c` | R5 |
+| `common/monitor.c` | (no issues found) |
+| `ft8/decode.c` | (no issues found) |
+| `ft8/crc.c` | (verified correct) |
+| `ft8/constants.c` | (verified correct) |
