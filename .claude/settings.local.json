@@ -41,7 +41,11 @@
       "Bash(git -C /mnt/c/Users/matt/repos/FT8CN add ft8cn/app/build.gradle ft8cn/app/src/main/cpp/CMakeLists.txt setup_build_env.sh .gitignore)",
       "Bash(git -C /mnt/c/Users/matt/repos/FT8CN diff --cached --stat)",
       "Bash(git -C:*)",
-      "Bash(gh auth status:*)"
+      "Bash(gh auth status:*)",
+      "Bash(./gradlew:*)",
+      "Bash(./test_ft8:*)",
+      "Bash(git add:*)",
+      "Bash(git commit:*)"
     ]
   }
 }
