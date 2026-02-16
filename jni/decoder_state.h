@@ -15,7 +15,7 @@ extern "C"
 
 #define DECODER_MAX_CANDIDATES  120
 #define DECODER_MAX_DECODED     100
-#define DECODER_HASH_TABLE_SIZE 256
+#define DECODER_HASH_TABLE_SIZE 512
 
 /// Entry in the C-side callsign hash table
 typedef struct
@@ -68,7 +68,8 @@ void decoder_set_current(decoder_t* dec);
 bool decoder_is_duplicate(decoder_t* dec, const ftx_message_t* msg);
 
 /// Add a decoded message to the dedup list
-void decoder_add_decoded(decoder_t* dec, const ftx_message_t* msg);
+/// @return true if added, false if the decoded list is full
+bool decoder_add_decoded(decoder_t* dec, const ftx_message_t* msg);
 
 #ifdef __cplusplus
 }

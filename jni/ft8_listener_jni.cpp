@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <cmath>
 
+#include "jni/jni_log.h"
+
 extern "C" {
 #include "jni/decoder_state.h"
 #include "ft8/decode.h"
@@ -14,10 +16,17 @@ extern "C" {
 #include "common/monitor.h"
 }
 
+// Constants from message.c needed for hash extraction from payload
+#define FTX_MAX22    ((uint32_t)4194304ul)
+#define FTX_NTOKENS  ((uint32_t)2063592ul)
+
 // ============================================================================
 // Ft8Message field ID cache
 // ============================================================================
 
+// NOTE: This static cache assumes a single ClassLoader. If the library were ever
+// loaded by multiple ClassLoaders simultaneously, field IDs from one class could
+// be used for another. This is not a concern for FT8CN's single-activity design.
 static bool g_fields_cached = false;
 
 static jfieldID fid_utcTime;
@@ -60,7 +69,7 @@ static bool cache_ft8message_fields(JNIEnv* env, jobject ft8msg)
 
 #define CACHE_FIELD(name, sig) \
     fid_##name = env->GetFieldID(cls, #name, sig); \
-    if (fid_##name == nullptr) return false;
+    if (fid_##name == nullptr) { JNI_LOGE("GetFieldID failed: %s\n", #name); env->ExceptionClear(); env->DeleteLocalRef(cls); return false; }
 
     CACHE_FIELD(utcTime, "J")
     CACHE_FIELD(isValid, "Z")
@@ -93,6 +102,7 @@ static bool cache_ft8message_fields(JNIEnv* env, jobject ft8msg)
 
 #undef CACHE_FIELD
 
+    env->DeleteLocalRef(cls);
     g_fields_cached = true;
     return true;
 }
@@ -102,9 +112,14 @@ static bool cache_ft8message_fields(JNIEnv* env, jobject ft8msg)
 // ============================================================================
 static void set_string_field(JNIEnv* env, jobject obj, jfieldID fid, const char* value)
 {
-    if (value != nullptr && value[0] != '\0')
+    if (value != nullptr)
     {
         jstring jstr = env->NewStringUTF(value);
+        if (jstr == nullptr)
+        {
+            env->ExceptionClear();
+            return;
+        }
         env->SetObjectField(obj, fid, jstr);
         env->DeleteLocalRef(jstr);
     }
@@ -160,6 +175,137 @@ static const char* extract_modifier(char* call)
 }
 
 // ============================================================================
+// Helper: strip angle brackets from a callsign (e.g. "<W9XYZ>" -> "W9XYZ")
+// ============================================================================
+static void strip_brackets(const char* src, char* dst, int dst_size)
+{
+    int len = strlen(src);
+    if (len > 2 && src[0] == '<' && src[len - 1] == '>')
+    {
+        int copy_len = len - 2;
+        if (copy_len >= dst_size)
+            copy_len = dst_size - 1;
+        memcpy(dst, src + 1, copy_len);
+        dst[copy_len] = '\0';
+    }
+    else
+    {
+        dst[0] = '\0';
+    }
+}
+
+// ============================================================================
+// Helper: extract 22-bit hash from a standard message payload field
+// @param payload  Message payload bytes
+// @param is_first true for first callsign (n29a/call_to), false for second (n29b/call_de)
+// @param[out] n22 22-bit hash value
+// @return true if the field contains a 22-bit hash
+// ============================================================================
+static bool extract_std_hash(const uint8_t* payload, bool is_first, uint32_t* n22)
+{
+    uint32_t n29;
+    if (is_first)
+    {
+        n29 = ((uint32_t)payload[0] << 21)
+            | ((uint32_t)payload[1] << 13)
+            | ((uint32_t)payload[2] << 5)
+            | ((uint32_t)payload[3] >> 3);
+    }
+    else
+    {
+        n29 = ((uint32_t)(payload[3] & 0x07u) << 26)
+            | ((uint32_t)payload[4] << 18)
+            | ((uint32_t)payload[5] << 10)
+            | ((uint32_t)payload[6] << 2)
+            | ((uint32_t)payload[7] >> 6);
+    }
+    uint32_t n28 = n29 >> 1;
+    if (n28 >= FTX_NTOKENS && n28 < FTX_NTOKENS + FTX_MAX22)
+    {
+        *n22 = n28 - FTX_NTOKENS;
+        return true;
+    }
+    *n22 = 0;
+    return false;
+}
+
+// ============================================================================
+// Helper: compute and set hash fields for a callsign, handling all cases:
+// - Resolved standard callsign: compute hash from callsign string
+// - Resolved from hash (<CALL>): strip brackets, compute hash
+// - Unresolved (<...>): extract hash from message payload
+// ============================================================================
+static void compute_and_set_hashes(JNIEnv* env, jobject ft8Message,
+    const char* call, const ftx_message_t* message, ftx_message_type_t msg_type,
+    bool is_first_call,
+    jfieldID fid_h10, jfieldID fid_h12, jfieldID fid_h22)
+{
+    // Empty callsign (e.g. free text) - no hashes
+    if (call[0] == '\0')
+    {
+        env->SetLongField(ft8Message, fid_h10, 0);
+        env->SetLongField(ft8Message, fid_h12, 0);
+        env->SetLongField(ft8Message, fid_h22, 0);
+        return;
+    }
+
+    // Standard resolved callsign (no brackets)
+    if (call[0] != '<')
+    {
+        env->SetLongField(ft8Message, fid_h10, (jlong)ftx_callsign_hash10(call));
+        env->SetLongField(ft8Message, fid_h12, (jlong)ftx_callsign_hash12(call));
+        env->SetLongField(ft8Message, fid_h22, (jlong)ftx_callsign_hash22(call));
+        return;
+    }
+
+    // Resolved from C-side hash table (e.g. <W9XYZ>) - strip brackets and compute
+    if (strcmp(call, "<...>") != 0)
+    {
+        char clean[14];
+        strip_brackets(call, clean, sizeof(clean));
+        if (clean[0] != '\0')
+        {
+            env->SetLongField(ft8Message, fid_h10, (jlong)ftx_callsign_hash10(clean));
+            env->SetLongField(ft8Message, fid_h12, (jlong)ftx_callsign_hash12(clean));
+            env->SetLongField(ft8Message, fid_h22, (jlong)ftx_callsign_hash22(clean));
+            return;
+        }
+    }
+
+    // Unresolved (<...>) - extract hash from message payload
+    if (msg_type == FTX_MESSAGE_TYPE_STANDARD)
+    {
+        uint32_t n22;
+        if (extract_std_hash(message->payload, is_first_call, &n22))
+        {
+            env->SetLongField(ft8Message, fid_h22, (jlong)n22);
+            env->SetLongField(ft8Message, fid_h12, (jlong)(n22 >> 10));
+            env->SetLongField(ft8Message, fid_h10, (jlong)(n22 >> 12));
+            return;
+        }
+    }
+    else if (msg_type == FTX_MESSAGE_TYPE_NONSTD_CALL)
+    {
+        uint16_t n12 = ((uint16_t)message->payload[0] << 4) | (message->payload[1] >> 4);
+        uint8_t iflip = (message->payload[8] >> 1) & 0x01u;
+        // Hash call maps to call_to when iflip=0, call_de when iflip=1
+        bool hash_is_first = (iflip == 0);
+        if (hash_is_first == is_first_call && n12 != 0)
+        {
+            env->SetLongField(ft8Message, fid_h12, (jlong)n12);
+            env->SetLongField(ft8Message, fid_h10, (jlong)(n12 >> 2));
+            env->SetLongField(ft8Message, fid_h22, 0); // 22-bit not available for nonstd
+            return;
+        }
+    }
+
+    // Fallback: no hash info available
+    env->SetLongField(ft8Message, fid_h10, 0);
+    env->SetLongField(ft8Message, fid_h12, 0);
+    env->SetLongField(ft8Message, fid_h22, 0);
+}
+
+// ============================================================================
 // Helper: compute SNR estimate from candidate score
 // Rough approximation: SNR ≈ score/2 - 24 (empirical from WSJT-X behavior)
 // ============================================================================
@@ -181,6 +327,11 @@ JNIEXPORT jlong JNICALL
 Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_InitDecoder(JNIEnv* env, jobject,
     jlong utcTime, jint sampleRate, jint num_samples, jboolean isFt8)
 {
+    if (sampleRate < 4000 || sampleRate > 192000 || num_samples <= 0)
+    {
+        JNI_LOGW("InitDecoder: invalid params (sampleRate=%d, num_samples=%d)\n", (int)sampleRate, (int)num_samples);
+        return 0;
+    }
     decoder_t* dec = decoder_init((long)utcTime, (int)sampleRate, (int)num_samples, (bool)isFt8);
     return (jlong)(intptr_t)dec;
 }
@@ -472,35 +623,11 @@ Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_DecoderFt8Analysis(JNIEnv* e
     }
     }
 
-    // Compute callsign hashes
-    if (call_de[0] != '\0' && call_de[0] != '<')
-    {
-        // Strip angle brackets if present for hashing
-        char* clean = call_de;
-        env->SetLongField(ft8Message, fid_callFromHash10, (jlong)ftx_callsign_hash10(clean));
-        env->SetLongField(ft8Message, fid_callFromHash12, (jlong)ftx_callsign_hash12(clean));
-        env->SetLongField(ft8Message, fid_callFromHash22, (jlong)ftx_callsign_hash22(clean));
-    }
-    else
-    {
-        env->SetLongField(ft8Message, fid_callFromHash10, 0);
-        env->SetLongField(ft8Message, fid_callFromHash12, 0);
-        env->SetLongField(ft8Message, fid_callFromHash22, 0);
-    }
-
-    if (call_to[0] != '\0' && call_to[0] != '<')
-    {
-        char* clean = call_to;
-        env->SetLongField(ft8Message, fid_callToHash10, (jlong)ftx_callsign_hash10(clean));
-        env->SetLongField(ft8Message, fid_callToHash12, (jlong)ftx_callsign_hash12(clean));
-        env->SetLongField(ft8Message, fid_callToHash22, (jlong)ftx_callsign_hash22(clean));
-    }
-    else
-    {
-        env->SetLongField(ft8Message, fid_callToHash10, 0);
-        env->SetLongField(ft8Message, fid_callToHash12, 0);
-        env->SetLongField(ft8Message, fid_callToHash22, 0);
-    }
+    // Compute callsign hashes (handles resolved, bracket-resolved, and unresolved cases)
+    compute_and_set_hashes(env, ft8Message, call_de, &message, msg_type, false,
+        fid_callFromHash10, fid_callFromHash12, fid_callFromHash22);
+    compute_and_set_hashes(env, ft8Message, call_to, &message, msg_type, true,
+        fid_callToHash10, fid_callToHash12, fid_callToHash22);
 
     return JNI_TRUE;
 }
@@ -510,6 +637,8 @@ JNIEXPORT void JNICALL
 Java_com_bg7yoz_ft8cn_ft8listener_FT8SignalListener_DeleteDecoder(JNIEnv* env, jobject, jlong decoder)
 {
     decoder_t* dec = (decoder_t*)(intptr_t)decoder;
+    if (dec == nullptr)
+        return;
     decoder_free(dec);
 }
 
@@ -601,6 +730,13 @@ Java_com_bg7yoz_ft8cn_ft8listener_ReBuildSignal_doSubtractSignal(JNIEnv* env, jc
         ft8_encode((const uint8_t*)c_payload, tones);
     }
 
+    // Validate float inputs before float-to-int conversion
+    if (!std::isfinite(frequency) || !std::isfinite(time_sec))
+    {
+        env->ReleaseByteArrayElements(payload, c_payload, JNI_ABORT);
+        return;
+    }
+
     // Compute the starting frequency bin and time offset in the waterfall
     int freq_bin = (int)(frequency * symbol_period + 0.5f);
     int time_offset = (int)(time_sec / symbol_period + 0.5f);
@@ -622,7 +758,7 @@ Java_com_bg7yoz_ft8cn_ft8listener_ReBuildSignal_doSubtractSignal(JNIEnv* env, jc
         {
             for (int df = 0; df < wf->freq_osr; ++df)
             {
-                int idx_base = base + dt * wf->freq_osr * wf->num_bins + df * wf->num_bins;
+                int idx_base = (int)((int64_t)base + (int64_t)dt * wf->freq_osr * wf->num_bins + (int64_t)df * wf->num_bins);
                 for (int b = -2; b <= 2; ++b)
                 {
                     int bin = tone_bin + b;

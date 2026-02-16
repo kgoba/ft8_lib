@@ -21,6 +21,8 @@ void do_fftr(float* voiceData, int dataSize, int* fftData)
     int fftSize = (int)(FT8_SYMBOL_PERIOD * 12000); // =1920
 
     float* window = (float*)malloc(fftSize * sizeof(float));
+    if (window == NULL)
+        return;
     for (int i = 0; i < fftSize; ++i)
     {
         window[i] = spectrum_hann_i(i, fftSize);
@@ -29,16 +31,36 @@ void do_fftr(float* voiceData, int dataSize, int* fftData)
     size_t fft_work_size = 0;
     kiss_fftr_alloc(fftSize, 0, 0, &fft_work_size);
     void* fft_work = malloc(fft_work_size);
+    if (fft_work == NULL)
+    {
+        free(window);
+        return;
+    }
     kiss_fftr_cfg fft_cfg = kiss_fftr_alloc(fftSize, 0, fft_work, &fft_work_size);
+
+    int numBlocks = dataSize / fftSize;
+    int fftBins = fftSize / 2; // bins per block (excluding DC)
+    int totalBins = numBlocks * fftBins;
+    if (totalBins <= 0)
+    {
+        free(fft_work);
+        free(window);
+        return;
+    }
+    float* mags = (float*)calloc(totalBins, sizeof(float));
+    if (mags == NULL)
+    {
+        free(fft_work);
+        free(window);
+        return;
+    }
 
     int fftOffset = 0;
     int offset = 0;
     float maxMag = 0;
     float minMag = 65535.0f;
-    int half = dataSize / 2;
-    float* mags = (float*)malloc(half * sizeof(float));
 
-    for (int pos = 0; pos < dataSize / fftSize; pos++)
+    for (int pos = 0; pos < numBlocks; pos++)
     {
         kiss_fft_scalar timedata[fftSize];
         kiss_fft_cpx freqdata[fftSize / 2 + 1];
@@ -59,14 +81,14 @@ void do_fftr(float* voiceData, int dataSize, int* fftData)
                 minMag = mag2;
             fftOffset++;
         }
+    }
 
-        float normal = (maxMag - minMag) / 256;
-        if (normal < 1e-12f)
-            normal = 1e-12f;
-        for (int i = 0; i < half; ++i)
-        {
-            fftData[i] = (int)roundf((mags[i] - minMag) / normal);
-        }
+    float normal = (maxMag - minMag) / 256;
+    if (normal < 1e-12f)
+        normal = 1e-12f;
+    for (int i = 0; i < fftOffset; ++i)
+    {
+        fftData[i] = (int)roundf((mags[i] - minMag) / normal);
     }
 
     free(mags);
@@ -79,6 +101,8 @@ void do_fftr_raw(float* voiceData, int dataSize, int* fftData)
     int fftSize = (int)(FT8_SYMBOL_PERIOD * 12000); // =1920
 
     float* window = (float*)malloc(fftSize * sizeof(float));
+    if (window == NULL)
+        return;
     for (int i = 0; i < fftSize; ++i)
     {
         window[i] = spectrum_hann_i(i, fftSize);
@@ -87,6 +111,11 @@ void do_fftr_raw(float* voiceData, int dataSize, int* fftData)
     size_t fft_work_size = 0;
     kiss_fftr_alloc(fftSize, 0, 0, &fft_work_size);
     void* fft_work = malloc(fft_work_size);
+    if (fft_work == NULL)
+    {
+        free(window);
+        return;
+    }
     kiss_fftr_cfg fft_cfg = kiss_fftr_alloc(fftSize, 0, fft_work, &fft_work_size);
 
     int fftOffset = 0;

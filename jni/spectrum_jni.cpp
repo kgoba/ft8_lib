@@ -1,6 +1,8 @@
 #include <jni.h>
 #include <cstdlib>
 
+#include "jni/jni_log.h"
+
 extern "C" {
 #include "jni/spectrum_data.h"
 }
@@ -13,6 +15,14 @@ extern "C" {
 static void fft_from_int(JNIEnv* env, jintArray data, jintArray fft_data, void (*fft_func)(float*, int, int*))
 {
     int arr_len = env->GetArrayLength(data);
+    int fft_len = env->GetArrayLength(fft_data);
+    int half = arr_len / 2;
+    if (fft_len < half)
+    {
+        JNI_LOGW("fft_from_int: fft_data too small (%d < %d)\n", fft_len, half);
+        return;
+    }
+
     jint* c_array = (jint*)malloc(arr_len * sizeof(jint));
     if (c_array == nullptr)
         return;
@@ -29,7 +39,6 @@ static void fft_from_int(JNIEnv* env, jintArray data, jintArray fft_data, void (
         raw_data[i] = c_array[i] / 32768.0f;
     }
 
-    int half = arr_len / 2;
     jint* temp = (jint*)malloc(half * sizeof(jint));
     if (temp == nullptr)
     {
@@ -49,12 +58,19 @@ static void fft_from_int(JNIEnv* env, jintArray data, jintArray fft_data, void (
 static void fft_from_float(JNIEnv* env, jfloatArray data, jintArray fft_data, void (*fft_func)(float*, int, int*))
 {
     int arr_len = env->GetArrayLength(data);
+    int fft_len = env->GetArrayLength(fft_data);
+    int half = arr_len / 2;
+    if (fft_len < half)
+    {
+        JNI_LOGW("fft_from_float: fft_data too small (%d < %d)\n", fft_len, half);
+        return;
+    }
+
     jfloat* c_array = (jfloat*)malloc(arr_len * sizeof(jfloat));
     if (c_array == nullptr)
         return;
     env->GetFloatArrayRegion(data, 0, arr_len, c_array);
 
-    int half = arr_len / 2;
     jint* temp = (jint*)malloc(half * sizeof(jint));
     if (temp == nullptr)
     {

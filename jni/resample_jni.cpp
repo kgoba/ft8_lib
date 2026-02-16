@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "jni/jni_log.h"
+
 // ============================================================================
 // Core resampling: linear interpolation
 // ============================================================================
@@ -23,7 +25,14 @@ static float* resample_linear(const float* input, int input_len, int input_rate,
     }
 
     double ratio = (double)output_rate / (double)input_rate;
-    *output_len = (int)(input_len * ratio);
+    double out_len_d = input_len * ratio;
+    if (out_len_d > 10000000.0 || out_len_d <= 0.0)
+    {
+        JNI_LOGW("resample_linear: output too large (%.0f samples)\n", out_len_d);
+        *output_len = 0;
+        return nullptr;
+    }
+    *output_len = (int)out_len_d;
     if (*output_len <= 0)
     {
         *output_len = 0;
@@ -63,6 +72,12 @@ static float* resample_linear(const float* input, int input_len, int input_rate,
 /// Extract mono from multi-channel data (take first channel = every Nth sample)
 static float* extract_mono_short(const jshort* data, int total_samples, int channels, int* mono_len)
 {
+    if (channels <= 0)
+    {
+        JNI_LOGW("extract_mono_short: invalid channels=%d\n", channels);
+        *mono_len = 0;
+        return nullptr;
+    }
     *mono_len = total_samples / channels;
     float* mono = (float*)malloc(*mono_len * sizeof(float));
     if (mono == nullptr)
@@ -79,6 +94,12 @@ static float* extract_mono_short(const jshort* data, int total_samples, int chan
 
 static float* extract_mono_float(const jfloat* data, int total_samples, int channels, int* mono_len)
 {
+    if (channels <= 0)
+    {
+        JNI_LOGW("extract_mono_float: invalid channels=%d\n", channels);
+        *mono_len = 0;
+        return nullptr;
+    }
     *mono_len = total_samples / channels;
     float* mono = (float*)malloc(*mono_len * sizeof(float));
     if (mono == nullptr)
@@ -133,6 +154,10 @@ Java_com_bg7yoz_ft8cn_wave_FT8Resample_get16Resample16(JNIEnv* env, jclass,
                 out_buf[i] = (jshort)(v * 32767.0f);
             }
             env->ReleaseShortArrayElements(result, out_buf, JNI_COMMIT);
+        }
+        else
+        {
+            result = nullptr;
         }
     }
     free(resampled);
@@ -207,6 +232,10 @@ Java_com_bg7yoz_ft8cn_wave_FT8Resample_get16Resample32(JNIEnv* env, jclass,
             }
             env->ReleaseShortArrayElements(result, out_buf, JNI_COMMIT);
         }
+        else
+        {
+            result = nullptr;
+        }
     }
     free(resampled);
     return result;
@@ -276,10 +305,15 @@ Java_com_bg7yoz_ft8cn_wave_FT8Resample_get8Resample16(JNIEnv* env, jclass,
                 float v = resampled[i];
                 if (v > 1.0f) v = 1.0f;
                 else if (v < -1.0f) v = -1.0f;
-                // Convert to unsigned 8-bit (0-255 range, centered at 128)
+                // Convert to unsigned 8-bit PCM (0-255, centered at 128).
+                // Java caller must use (b & 0xFF) to recover the unsigned value.
                 out_buf[i] = (jbyte)((int)(v * 127.0f + 128.0f) & 0xFF);
             }
             env->ReleaseByteArrayElements(result, out_buf, JNI_COMMIT);
+        }
+        else
+        {
+            result = nullptr;
         }
     }
     free(resampled);
@@ -322,6 +356,10 @@ Java_com_bg7yoz_ft8cn_wave_FT8Resample_get8Resample32(JNIEnv* env, jclass,
                 out_buf[i] = (jbyte)((int)(v * 127.0f + 128.0f) & 0xFF);
             }
             env->ReleaseByteArrayElements(result, out_buf, JNI_COMMIT);
+        }
+        else
+        {
+            result = nullptr;
         }
     }
     free(resampled);

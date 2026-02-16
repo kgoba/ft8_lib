@@ -2,9 +2,15 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "jni/jni_log.h"
+
 extern "C" {
 #include "ft8/message.h"
 }
+
+/// JNI API version. Increment when native method signatures or Java class
+/// field layouts change. Java side should check this at library load time.
+#define FT8CN_JNI_VERSION 1
 
 static char* jstring_to_cstr(JNIEnv* env, jstring jstr)
 {
@@ -51,5 +57,12 @@ Java_com_bg7yoz_ft8cn_ft8signal_FT8Package_getHash22(JNIEnv* env, jclass, jstrin
         return 0;
     uint32_t hash = ftx_callsign_hash22(str);
     free(str);
-    return (jint)hash;
+    return (jint)(hash & 0x3FFFFFu); // 22-bit hash always fits in signed jint
+}
+
+extern "C"
+JNIEXPORT jint JNICALL
+Java_com_bg7yoz_ft8cn_ft8signal_FT8Package_getNativeVersion(JNIEnv* env, jclass)
+{
+    return FT8CN_JNI_VERSION;
 }

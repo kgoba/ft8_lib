@@ -5,6 +5,10 @@
 
 /// Thread-local pointer to the current decoder instance.
 /// Used by hash callbacks to access the correct decoder's hash table.
+/// THREADING CONTRACT: decoder_set_current() must be called before any decode
+/// operation, and only one decode operation may be in progress per OS thread.
+/// Do not call DecoderFt8Analysis concurrently on the same thread with
+/// different decoder instances.
 static __thread decoder_t* tls_current_decoder = NULL;
 
 void decoder_set_current(decoder_t* dec)
@@ -78,7 +82,8 @@ static bool hash_lookup_cb(ftx_callsign_hash_type_t hash_type, uint32_t hash, ch
 
         if (stored_hash == hash)
         {
-            strcpy(callsign, entry->callsign);
+            strncpy(callsign, entry->callsign, 11);
+            callsign[11] = '\0';
             return true;
         }
     }
@@ -150,11 +155,11 @@ bool decoder_is_duplicate(decoder_t* dec, const ftx_message_t* msg)
     return false;
 }
 
-void decoder_add_decoded(decoder_t* dec, const ftx_message_t* msg)
+bool decoder_add_decoded(decoder_t* dec, const ftx_message_t* msg)
 {
-    if (dec->num_decoded < DECODER_MAX_DECODED)
-    {
-        dec->decoded[dec->num_decoded] = *msg;
-        dec->num_decoded++;
-    }
+    if (dec->num_decoded >= DECODER_MAX_DECODED)
+        return false;
+    dec->decoded[dec->num_decoded] = *msg;
+    dec->num_decoded++;
+    return true;
 }

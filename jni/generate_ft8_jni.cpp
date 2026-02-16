@@ -2,6 +2,8 @@
 #include <cstring>
 #include <cstdlib>
 
+#include "jni/jni_log.h"
+
 extern "C" {
 #include "ft8/message.h"
 #include "ft8/encode.h"
@@ -105,6 +107,21 @@ Java_com_bg7yoz_ft8cn_ft8transmit_GenerateFT8_synth_1gfsk(JNIEnv* env, jclass,
     jbyteArray symbols, jint n_sym, jfloat f0, jfloat symbol_bt, jfloat symbol_period,
     jint signal_rate, jfloatArray signal, jint offset)
 {
+    if (signal_rate <= 0 || symbol_period <= 0 || n_sym <= 0)
+    {
+        JNI_LOGW("synth_1gfsk: invalid params (signal_rate=%d, n_sym=%d)\n", (int)signal_rate, (int)n_sym);
+        return;
+    }
+
+    int n_spsym = (int)(0.5f + signal_rate * symbol_period);
+    int n_wave = n_sym * n_spsym;
+    int sig_len = env->GetArrayLength(signal);
+    if (offset < 0 || offset + n_wave > sig_len)
+    {
+        JNI_LOGW("synth_1gfsk: offset out of bounds (offset=%d, n_wave=%d, sig_len=%d)\n", (int)offset, n_wave, sig_len);
+        return;
+    }
+
     jbyte* sym_buf = env->GetByteArrayElements(symbols, nullptr);
     jfloat* sig_buf = env->GetFloatArrayElements(signal, nullptr);
     if (sym_buf == nullptr || sig_buf == nullptr)
