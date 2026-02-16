@@ -19,24 +19,16 @@
 
 ## Critical
 
-### C1. VLA stack overflow in `synth_gfsk` with large `signal_rate`
+### C1. ~~VLA stack overflow in `synth_gfsk` with large `signal_rate`~~ FIXED
 
 **File:** `ft8/synth.c:34,42`
 
-```c
-float dphi[n_wave + 2 * n_spsym];  // line 34
-float pulse[3 * n_spsym];          // line 42
-```
+**Status:** Fixed — replaced VLAs with `malloc`/`free` heap allocations.
 
 **Impact:** `n_spsym = signal_rate * symbol_period`. At the standard FT8 rate
 (12000 Hz, period 0.16s), `n_spsym = 1920`, giving `n_wave = 79 * 1920 = 151680`.
 The two VLAs total ~645 KB on the stack. Android's default thread stack is 1 MB.
-A caller passing a higher sample rate (e.g. 48000 Hz) would allocate ~2.5 MB and
-crash with a stack overflow. There is no upper-bound check on `signal_rate`.
-
-**Fix:** Replace VLAs with `malloc`/`free`, or add a bounds check rejecting
-unreasonable `signal_rate` values. A `#define MAX_SIGNAL_RATE` would prevent
-misuse from JNI.
+Even at standard rates this caused SIGSEGV stack overflow crashes on transmit.
 
 ---
 

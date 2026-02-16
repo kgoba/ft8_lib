@@ -2,6 +2,7 @@
 #include "constants.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 #include "common/common.h"
 
@@ -31,15 +32,24 @@ void synth_gfsk(const uint8_t* symbols, int n_sym, float f0, float symbol_bt, fl
     // Compute the smoothed frequency waveform.
     // Length = (nsym+2)*n_spsym samples, first and last symbols extended
     float dphi_peak = 2 * M_PI * hmod / n_spsym;
-    float dphi[n_wave + 2 * n_spsym];
+
+    // Heap-allocate to avoid stack overflow on Android threads (~1 MB stack)
+    int dphi_len = n_wave + 2 * n_spsym;
+    float* dphi = (float*)malloc(dphi_len * sizeof(float));
+    float* pulse = (float*)malloc(3 * n_spsym * sizeof(float));
+    if (dphi == NULL || pulse == NULL)
+    {
+        free(dphi);
+        free(pulse);
+        return;
+    }
 
     // Shift frequency up by f0
-    for (int i = 0; i < n_wave + 2 * n_spsym; ++i)
+    for (int i = 0; i < dphi_len; ++i)
     {
         dphi[i] = 2 * M_PI * f0 / signal_rate;
     }
 
-    float pulse[3 * n_spsym];
     gfsk_pulse(n_spsym, symbol_bt, pulse);
 
     for (int i = 0; i < n_sym; ++i)
@@ -74,4 +84,7 @@ void synth_gfsk(const uint8_t* symbols, int n_sym, float f0, float symbol_bt, fl
         signal[i] *= env;
         signal[n_wave - 1 - i] *= env;
     }
+
+    free(dphi);
+    free(pulse);
 }
