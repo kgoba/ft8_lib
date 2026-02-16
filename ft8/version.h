@@ -1,0 +1,10 @@
+#ifndef FT8_VERSION_H_
+#define FT8_VERSION_H_
+
+#define FT8_LIB_VERSION_MAJOR 0
+#define FT8_LIB_VERSION_MINOR 3
+#define FT8_LIB_VERSION_PATCH 0
+
+#define FT8_LIB_VERSION_STR "0.3.0"
+
+#endif // FT8_VERSION_H_

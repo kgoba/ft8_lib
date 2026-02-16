@@ -6,11 +6,12 @@
 
 extern "C" {
 #include "ft8/message.h"
+#include "ft8/version.h"
 }
 
 /// JNI API version. Increment when native method signatures or Java class
 /// field layouts change. Java side should check this at library load time.
-#define FT8CN_JNI_VERSION 1
+#define FT8CN_JNI_VERSION 2
 
 static char* jstring_to_cstr(JNIEnv* env, jstring jstr)
 {
@@ -65,4 +66,11 @@ JNIEXPORT jint JNICALL
 Java_com_bg7yoz_ft8cn_ft8signal_FT8Package_getNativeVersion(JNIEnv* env, jclass)
 {
     return FT8CN_JNI_VERSION;
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_bg7yoz_ft8cn_ft8signal_FT8Package_getLibVersion(JNIEnv* env, jclass)
+{
+    return env->NewStringUTF(FT8_LIB_VERSION_STR);
 }
