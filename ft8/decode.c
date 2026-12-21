@@ -40,7 +40,9 @@ static void ft8_extract_likelihood(const ftx_waterfall_t* wf, const ftx_candidat
 static void pack_bits(const uint8_t bit_array[], int num_bits, uint8_t packed[]);
 
 static float max2(float a, float b);
+#ifdef WATERFALL_USE_PHASE
 static float max4(float a, float b, float c, float d);
+#endif
 static void heapify_down(ftx_candidate_t heap[], int heap_size);
 static void heapify_up(ftx_candidate_t heap[], int heap_size);
 
@@ -58,141 +60,147 @@ static const WF_ELEM_T* get_cand_mag(const ftx_waterfall_t* wf, const ftx_candid
     return wf->mag + offset;
 }
 
-static int ft8_sync_score(const ftx_waterfall_t* wf, const ftx_candidate_t* candidate)
+#ifndef WATERFALL_USE_PHASE
+static inline int16_t div_mul21_i32(int32_t s, int32_t mul_rec)
 {
-    int score = 0;
-    int num_average = 0;
-
-    // Get the pointer to symbol 0 of the candidate
-    const WF_ELEM_T* mag_cand = get_cand_mag(wf, candidate);
-
-    // Compute average score over sync symbols (m+k = 0-7, 36-43, 72-79)
-    for (int m = 0; m < FT8_NUM_SYNC; ++m)
+    if (s < 0)
     {
-        for (int k = 0; k < FT8_LENGTH_SYNC; ++k)
-        {
-            int block = (FT8_SYNC_OFFSET * m) + k;          // relative to the message
-            int block_abs = candidate->time_offset + block; // relative to the captured signal
-            // Check for time boundaries
-            if (block_abs < 0)
-                continue;
-            if (block_abs >= wf->num_blocks)
-                break;
-
-            // Get the pointer to symbol 'block' of the candidate
-            const WF_ELEM_T* p8 = mag_cand + (block * wf->block_stride);
-
-            // Weighted difference between the expected and all other symbols
-            // Does not work as well as the alternative score below
-            // score += 8 * p8[kFT8_Costas_pattern[k]] -
-            //          p8[0] - p8[1] - p8[2] - p8[3] -
-            //          p8[4] - p8[5] - p8[6] - p8[7];
-            // ++num_average;
-
-            // Check only the neighbors of the expected symbol frequency- and time-wise
-            int sm = kFT8_Costas_pattern[k]; // Index of the expected bin
-            if (sm > 0)
-            {
-                // look at one frequency bin lower
-                score += WF_ELEM_MAG_INT(p8[sm]) - WF_ELEM_MAG_INT(p8[sm - 1]);
-                ++num_average;
-            }
-            if (sm < 7)
-            {
-                // look at one frequency bin higher
-                score += WF_ELEM_MAG_INT(p8[sm]) - WF_ELEM_MAG_INT(p8[sm + 1]);
-                ++num_average;
-            }
-            if ((k > 0) && (block_abs > 0))
-            {
-                // look one symbol back in time
-                score += WF_ELEM_MAG_INT(p8[sm]) - WF_ELEM_MAG_INT(p8[sm - wf->block_stride]);
-                ++num_average;
-            }
-            if (((k + 1) < FT8_LENGTH_SYNC) && ((block_abs + 1) < wf->num_blocks))
-            {
-                // look one symbol forward in time
-                score += WF_ELEM_MAG_INT(p8[sm]) - WF_ELEM_MAG_INT(p8[sm + wf->block_stride]);
-                ++num_average;
-            }
-        }
+        return (int16_t)(-(((-s) * mul_rec) >> 21));
     }
-
-    if (num_average > 0)
-        score /= num_average;
-
-    return score;
+    return (int16_t)((s * mul_rec) >> 21);
 }
 
-static int ft4_sync_score(const ftx_waterfall_t* wf, const ftx_candidate_t* candidate)
+static inline uint8_t max2_u8(uint8_t a, uint8_t b)
 {
-    int score = 0;
+    return (a >= b) ? a : b;
+}
+#endif
+
+static inline int ftx_heap_insert(ftx_candidate_t heap[], int num_candidates, int heap_size, ftx_candidate_t candidate, int min_score, int* thresh)
+{
+    // If the heap is full AND the current candidate is better than
+    // the worst in the heap, we remove the worst and make space
+    if ((heap_size == num_candidates) && (candidate.score > heap[0].score))
+    {
+        --heap_size;
+        heap[0] = heap[heap_size];
+        heapify_down(heap, heap_size);
+    }
+
+    // If there's free space in the heap, we add the current candidate
+    if (heap_size < num_candidates)
+    {
+        heap[heap_size] = candidate;
+        ++heap_size;
+        heapify_up(heap, heap_size);
+        if (heap_size == num_candidates)
+        {
+            int next_min = (int)heap[0].score + 1;
+            *thresh = (next_min > min_score) ? next_min : min_score;
+        }
+    }
+
+    return heap_size;
+}
+
+static int ftx_build_sync_taps(
+    const ftx_waterfall_t* wf,
+    int time_sub,
+    int freq_sub,
+    int time_offset,
+    const WF_ELEM_T* tap_c[],
+    const WF_ELEM_T* tap_l[],
+    const WF_ELEM_T* tap_r[],
+    const WF_ELEM_T* tap_p[],
+    const WF_ELEM_T* tap_n[],
+    int* out_num_average)
+{
+    const int sub_off = (time_sub * wf->freq_osr + freq_sub) * wf->num_bins;
+    const WF_ELEM_T* mag = wf->mag;
+    int nt = 0;
     int num_average = 0;
 
-    // Get the pointer to symbol 0 of the candidate
-    const WF_ELEM_T* mag_cand = get_cand_mag(wf, candidate);
-
-    // Compute average score over sync symbols (block = 1-4, 34-37, 67-70, 100-103)
-    for (int m = 0; m < FT4_NUM_SYNC; ++m)
+    if (wf->protocol == FTX_PROTOCOL_FT4)
     {
-        for (int k = 0; k < FT4_LENGTH_SYNC; ++k)
+        // Compute sync tap offsets over FT4 Costas blocks (1-4, 34-37, 67-70, 100-103)
+        for (int m = 0; m < FT4_NUM_SYNC; ++m)
         {
-            int block = 1 + (FT4_SYNC_OFFSET * m) + k;
-            int block_abs = candidate->time_offset + block;
-            // Check for time boundaries
-            if (block_abs < 0)
-                continue;
-            if (block_abs >= wf->num_blocks)
-                break;
-
-            // Get the pointer to symbol 'block' of the candidate
-            const WF_ELEM_T* p4 = mag_cand + (block * wf->block_stride);
-
-            int sm = kFT4_Costas_pattern[m][k]; // Index of the expected bin
-
-            // score += (4 * p4[sm]) - p4[0] - p4[1] - p4[2] - p4[3];
-            // num_average += 4;
-
-            // Check only the neighbors of the expected symbol frequency- and time-wise
-            if (sm > 0)
+            for (int k = 0; k < FT4_LENGTH_SYNC; ++k)
             {
-                // look at one frequency bin lower
-                score += WF_ELEM_MAG_INT(p4[sm]) - WF_ELEM_MAG_INT(p4[sm - 1]);
-                ++num_average;
+                int block_abs = time_offset + 1 + (FT4_SYNC_OFFSET * m) + k;
+                if (block_abs < 0)
+                    continue;
+                if (block_abs >= wf->num_blocks)
+                    break;
+
+                int sm = kFT4_Costas_pattern[m][k];
+                const WF_ELEM_T* base = mag + (block_abs * wf->block_stride) + sub_off + sm;
+                bool has_l = (sm > 0);
+                bool has_r = (sm < 3);
+                bool has_p = (k > 0) && (block_abs > 0);
+                bool has_n = ((k + 1) < FT4_LENGTH_SYNC) && ((block_abs + 1) < wf->num_blocks);
+
+                tap_c[nt] = base;
+                tap_l[nt] = has_l ? (base - 1) : base;
+                tap_r[nt] = has_r ? (base + 1) : base;
+                tap_p[nt] = has_p ? (base - wf->block_stride) : base;
+                tap_n[nt] = has_n ? (base + wf->block_stride) : base;
+                num_average += (int)has_l + (int)has_r + (int)has_p + (int)has_n;
+                ++nt;
             }
-            if (sm < 3)
+        }
+    }
+    else
+    {
+        // Compute sync tap offsets over FT8 Costas blocks (0-6, 36-42, 72-78)
+        for (int m = 0; m < FT8_NUM_SYNC; ++m)
+        {
+            for (int k = 0; k < FT8_LENGTH_SYNC; ++k)
             {
-                // look at one frequency bin higher
-                score += WF_ELEM_MAG_INT(p4[sm]) - WF_ELEM_MAG_INT(p4[sm + 1]);
-                ++num_average;
-            }
-            if ((k > 0) && (block_abs > 0))
-            {
-                // look one symbol back in time
-                score += WF_ELEM_MAG_INT(p4[sm]) - WF_ELEM_MAG_INT(p4[sm - wf->block_stride]);
-                ++num_average;
-            }
-            if (((k + 1) < FT4_LENGTH_SYNC) && ((block_abs + 1) < wf->num_blocks))
-            {
-                // look one symbol forward in time
-                score += WF_ELEM_MAG_INT(p4[sm]) - WF_ELEM_MAG_INT(p4[sm + wf->block_stride]);
-                ++num_average;
+                int block_abs = time_offset + (FT8_SYNC_OFFSET * m) + k;
+                if (block_abs < 0)
+                    continue;
+                if (block_abs >= wf->num_blocks)
+                    break;
+
+                int sm = kFT8_Costas_pattern[k];
+                const WF_ELEM_T* base = mag + (block_abs * wf->block_stride) + sub_off + sm;
+                bool has_l = (sm > 0);
+                bool has_r = (sm < 7);
+                bool has_p = (k > 0) && (block_abs > 0);
+                bool has_n = ((k + 1) < FT8_LENGTH_SYNC) && ((block_abs + 1) < wf->num_blocks);
+
+                tap_c[nt] = base;
+                tap_l[nt] = has_l ? (base - 1) : base;
+                tap_r[nt] = has_r ? (base + 1) : base;
+                tap_p[nt] = has_p ? (base - wf->block_stride) : base;
+                tap_n[nt] = has_n ? (base + wf->block_stride) : base;
+                num_average += (int)has_l + (int)has_r + (int)has_p + (int)has_n;
+                ++nt;
             }
         }
     }
 
-    if (num_average > 0)
-        score /= num_average;
-
-    return score;
+    *out_num_average = num_average;
+    return nt;
 }
 
 int ftx_find_candidates(const ftx_waterfall_t* wf, int num_candidates, ftx_candidate_t heap[], int min_score)
 {
-    int (*sync_fun)(const ftx_waterfall_t*, const ftx_candidate_t*) = (wf->protocol == FTX_PROTOCOL_FT4) ? ft4_sync_score : ft8_sync_score;
+    if (num_candidates <= 0)
+    {
+        return 0;
+    }
+
     int num_tones = (wf->protocol == FTX_PROTOCOL_FT4) ? 4 : 8;
+    int num_f = wf->num_bins - (num_tones - 1);
+    if (num_f <= 0)
+    {
+        return 0;
+    }
 
     int heap_size = 0;
+    int thresh = min_score;
     ftx_candidate_t candidate;
 
     // Here we allow time offsets that exceed signal boundaries, as long as we still have all data bits.
@@ -204,30 +212,105 @@ int ftx_find_candidates(const ftx_waterfall_t* wf, int num_candidates, ftx_candi
         {
             for (candidate.time_offset = -10; candidate.time_offset < 20; ++candidate.time_offset)
             {
-                for (candidate.freq_offset = 0; (candidate.freq_offset + num_tones - 1) < wf->num_bins; ++candidate.freq_offset)
+                const WF_ELEM_T* tap_c[FT8_NUM_SYNC * FT8_LENGTH_SYNC];
+                const WF_ELEM_T* tap_l[FT8_NUM_SYNC * FT8_LENGTH_SYNC];
+                const WF_ELEM_T* tap_r[FT8_NUM_SYNC * FT8_LENGTH_SYNC];
+                const WF_ELEM_T* tap_p[FT8_NUM_SYNC * FT8_LENGTH_SYNC];
+                const WF_ELEM_T* tap_n[FT8_NUM_SYNC * FT8_LENGTH_SYNC];
+                int num_average = 0;
+                int nt = ftx_build_sync_taps(wf, candidate.time_sub, candidate.freq_sub, candidate.time_offset,
+                    tap_c, tap_l, tap_r, tap_p, tap_n, &num_average);
+
+                if (num_average <= 0)
                 {
-                    candidate.score = sync_fun(wf, &candidate);
-
-                    if (candidate.score < min_score)
-                        continue;
-
-                    // If the heap is full AND the current candidate is better than
-                    // the worst in the heap, we remove the worst and make space
-                    if ((heap_size == num_candidates) && (candidate.score > heap[0].score))
+                    if (0 >= thresh)
                     {
-                        --heap_size;
-                        heap[0] = heap[heap_size];
-                        heapify_down(heap, heap_size);
+                        candidate.score = 0;
+                        for (int f = 0; f < num_f; ++f)
+                        {
+                            if (0 < thresh)
+                            {
+                                break;
+                            }
+                            candidate.freq_offset = (int16_t)f;
+                            heap_size = ftx_heap_insert(heap, num_candidates, heap_size, candidate, min_score, &thresh);
+                        }
+                    }
+                    continue;
+                }
+
+#ifndef WATERFALL_USE_PHASE
+                // Exact signed reciprocal for num_average in [1, 84] and |acc| <= 255 * num_average
+                const int32_t mul_rec = (2097152 + num_average - 1) / num_average;
+                int f = 0;
+                for (; f + 16 <= num_f; f += 16)
+                {
+                    int16_t acc[16] = { 0 };
+                    for (int t = 0; t < nt; ++t)
+                    {
+                        const uint8_t* sc = tap_c[t] + f;
+                        const uint8_t* sl = tap_l[t] + f;
+                        const uint8_t* sr = tap_r[t] + f;
+                        const uint8_t* sp = tap_p[t] + f;
+                        const uint8_t* sn = tap_n[t] + f;
+                        for (int l = 0; l < 16; ++l)
+                        {
+                            int16_t c = (int16_t)sc[l];
+                            acc[l] = (int16_t)(acc[l] + (((c << 2) - (int16_t)sl[l] - (int16_t)sr[l]) - ((int16_t)sp[l] + (int16_t)sn[l])));
+                        }
                     }
 
-                    // If there's free space in the heap, we add the current candidate
-                    if (heap_size < num_candidates)
+                    int16_t row_scores[16];
+                    for (int l = 0; l < 16; ++l)
                     {
-                        heap[heap_size] = candidate;
-                        ++heap_size;
-                        heapify_up(heap, heap_size);
+                        row_scores[l] = div_mul21_i32((int32_t)acc[l], mul_rec);
+                    }
+
+                    for (int l = 0; l < 16; ++l)
+                    {
+                        if (row_scores[l] >= thresh)
+                        {
+                            candidate.freq_offset = (int16_t)(f + l);
+                            candidate.score = row_scores[l];
+                            heap_size = ftx_heap_insert(heap, num_candidates, heap_size, candidate, min_score, &thresh);
+                        }
                     }
                 }
+                for (; f < num_f; ++f)
+                {
+                    int32_t s = 0;
+                    for (int t = 0; t < nt; ++t)
+                    {
+                        int32_t c = (int32_t)tap_c[t][f];
+                        s += (c << 2) - (int32_t)tap_l[t][f] - (int32_t)tap_r[t][f] - (int32_t)tap_p[t][f] - (int32_t)tap_n[t][f];
+                    }
+                    int16_t score = div_mul21_i32(s, mul_rec);
+                    if (score >= thresh)
+                    {
+                        candidate.freq_offset = (int16_t)f;
+                        candidate.score = score;
+                        heap_size = ftx_heap_insert(heap, num_candidates, heap_size, candidate, min_score, &thresh);
+                    }
+                }
+#else
+                for (int f = 0; f < num_f; ++f)
+                {
+                    int s = 0;
+                    for (int t = 0; t < nt; ++t)
+                    {
+                        int c = WF_ELEM_MAG_INT(tap_c[t][f]);
+                        s += (c << 2) - WF_ELEM_MAG_INT(tap_l[t][f]) - WF_ELEM_MAG_INT(tap_r[t][f])
+                            - WF_ELEM_MAG_INT(tap_p[t][f]) - WF_ELEM_MAG_INT(tap_n[t][f]);
+                    }
+                    int16_t score = (int16_t)(s / num_average);
+                    if (score >= thresh)
+                    {
+                        candidate.freq_offset = (int16_t)f;
+                        candidate.score = score;
+                        heap_size = ftx_heap_insert(heap, num_candidates, heap_size, candidate, min_score, &thresh);
+                    }
+                }
+#endif
             }
         }
     }
@@ -392,10 +475,12 @@ static float max2(float a, float b)
     return (a >= b) ? a : b;
 }
 
+#ifdef WATERFALL_USE_PHASE
 static float max4(float a, float b, float c, float d)
 {
     return max2(max2(a, b), max2(c, d));
 }
+#endif
 
 static void heapify_down(ftx_candidate_t heap[], int heap_size)
 {
@@ -454,6 +539,15 @@ static void heapify_up(ftx_candidate_t heap[], int heap_size)
 static void ft4_extract_symbol(const WF_ELEM_T* wf, float* logl)
 {
     // Cleaned up code for the simple case of n_syms==1
+#ifndef WATERFALL_USE_PHASE
+    uint8_t s0 = wf[kFT4_Gray_map[0]];
+    uint8_t s1 = wf[kFT4_Gray_map[1]];
+    uint8_t s2 = wf[kFT4_Gray_map[2]];
+    uint8_t s3 = wf[kFT4_Gray_map[3]];
+
+    logl[0] = ((int)max2_u8(s2, s3) - (int)max2_u8(s0, s1)) * 0.5f;
+    logl[1] = ((int)max2_u8(s1, s3) - (int)max2_u8(s0, s2)) * 0.5f;
+#else
     float s2[4];
 
     for (int j = 0; j < 4; ++j)
@@ -463,6 +557,7 @@ static void ft4_extract_symbol(const WF_ELEM_T* wf, float* logl)
 
     logl[0] = max2(s2[2], s2[3]) - max2(s2[0], s2[1]);
     logl[1] = max2(s2[1], s2[3]) - max2(s2[0], s2[2]);
+#endif
 }
 
 // Compute unnormalized log likelihood log(p(1) / p(0)) of 3 message bits (1 FSK symbol)
@@ -470,6 +565,25 @@ static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl)
 {
     // Cleaned up code for the simple case of n_syms==1
 #if 1
+#ifndef WATERFALL_USE_PHASE
+    uint8_t s0 = wf[kFT8_Gray_map[0]];
+    uint8_t s1 = wf[kFT8_Gray_map[1]];
+    uint8_t s2 = wf[kFT8_Gray_map[2]];
+    uint8_t s3 = wf[kFT8_Gray_map[3]];
+    uint8_t s4 = wf[kFT8_Gray_map[4]];
+    uint8_t s5 = wf[kFT8_Gray_map[5]];
+    uint8_t s6 = wf[kFT8_Gray_map[6]];
+    uint8_t s7 = wf[kFT8_Gray_map[7]];
+
+    uint8_t m01 = max2_u8(s0, s1);
+    uint8_t m23 = max2_u8(s2, s3);
+    uint8_t m45 = max2_u8(s4, s5);
+    uint8_t m67 = max2_u8(s6, s7);
+
+    logl[0] = ((int)max2_u8(m45, m67) - (int)max2_u8(m01, m23)) * 0.5f;
+    logl[1] = ((int)max2_u8(m23, m67) - (int)max2_u8(m01, m45)) * 0.5f;
+    logl[2] = ((int)max2_u8(max2_u8(s1, s3), max2_u8(s5, s7)) - (int)max2_u8(max2_u8(s0, s2), max2_u8(s4, s6))) * 0.5f;
+#else
     float s2[8];
 
     for (int j = 0; j < 8; ++j)
@@ -477,9 +591,15 @@ static void ft8_extract_symbol(const WF_ELEM_T* wf, float* logl)
         s2[j] = WF_ELEM_MAG(wf[kFT8_Gray_map[j]]);
     }
 
-    logl[0] = max4(s2[4], s2[5], s2[6], s2[7]) - max4(s2[0], s2[1], s2[2], s2[3]);
-    logl[1] = max4(s2[2], s2[3], s2[6], s2[7]) - max4(s2[0], s2[1], s2[4], s2[5]);
+    float m01 = max2(s2[0], s2[1]);
+    float m23 = max2(s2[2], s2[3]);
+    float m45 = max2(s2[4], s2[5]);
+    float m67 = max2(s2[6], s2[7]);
+
+    logl[0] = max2(m45, m67) - max2(m01, m23);
+    logl[1] = max2(m23, m67) - max2(m01, m45);
     logl[2] = max4(s2[1], s2[3], s2[5], s2[7]) - max4(s2[0], s2[2], s2[4], s2[6]);
+#endif
 #else
     float a[7] = {
         // (float)wf[7] - (float)wf[0], // 0: p(111) / p(000)
